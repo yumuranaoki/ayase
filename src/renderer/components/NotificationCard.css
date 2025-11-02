@@ -1,0 +1,116 @@
+.notification-card {
+  background-color: white;
+  border: 1px solid #e1e4e8;
+  border-radius: 6px;
+  padding: 1rem;
+  transition: all 0.2s;
+}
+
+.notification-card.unread {
+  background-color: #f6f8fa;
+  border-left: 4px solid #0366d6;
+}
+
+.notification-card:hover {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
+  border-color: #0366d6;
+}
+
+.notification-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.notification-title-section {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  flex: 1;
+}
+
+.notification-type-icon {
+  font-size: 1.25rem;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.notification-title {
+  font-size: 0.95rem;
+  margin: 0;
+  color: #24292e;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.notification-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.btn-mark-read,
+.btn-open-notification {
+  background: none;
+  border: 1px solid #e1e4e8;
+  border-radius: 4px;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: all 0.2s;
+}
+
+.btn-mark-read:hover,
+.btn-open-notification:hover {
+  opacity: 1;
+  border-color: #0366d6;
+  background-color: #f0f4f8;
+}
+
+.notification-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.notification-repo {
+  font-size: 0.85rem;
+}
+
+.notification-repo strong {
+  color: #0366d6;
+}
+
+.notification-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+}
+
+.notification-reason {
+  display: inline-block;
+  padding: 0.2rem 0.6rem;
+  border-radius: 12px;
+  color: white;
+  font-weight: 500;
+  text-transform: uppercase;
+  font-size: 0.7rem;
+}
+
+.notification-time {
+  color: #6a737d;
+}
+
+.notification-card.read {
+  opacity: 0.7;
+}
+
+.notification-card.read .notification-title {
+  color: #6a737d;
+}
