@@ -35,11 +35,30 @@ type listedPull struct {
 }
 
 type tab struct {
-	rows          []listedPull
-	selected, top int
+	rows               []listedPull
+	selected, top      int
+	pending            int
+	hasResults         bool
+	lastRefresh        time.Time
+	refreshQueued      bool
+	approvalGeneration uint64
+	cancelApprovals    context.CancelFunc
+}
+
+type refreshTrigger uint8
+
+const (
+	_automaticRefresh refreshTrigger = iota + 1
+	_manualRefresh
+)
+
+type searchUpdate struct {
+	index  int
+	result searchResult
 }
 
 type approvalBatch struct {
+	tab        int
 	generation uint64
 	summaries  map[pullID]approvalSummary
 }
@@ -71,34 +90,32 @@ type openDetail struct {
 }
 
 type inbox struct {
-	approvals                 map[pullID]approvalSummary
-	approvalUpdates           chan approvalBatch
-	approvalGeneration        uint64
-	cancelApprovals           context.CancelFunc
-	ctx                       context.Context
-	screen                    tcell.Screen
-	queries                   []search
-	limit                     int
-	results                   []searchResult
-	updates                   chan []searchResult
-	details                   chan detailResult
-	commentUpdates            chan commentResult
-	browserErrors             chan error
-	browserError              error
-	tabs                      [len(_tabNames)]tab
-	active                    int
-	refreshing, refreshQueued bool
-	view                      *openDetail
-	request                   uint64
-	cancelDetail              context.CancelFunc
-	mouseDown                 bool
-	tabHits                   []tabHit
-	tabsAt                    int
-	repoFilter, filterInput   string
-	editingFilter             bool
-	excludeDependabot         bool
-	workers                   sync.WaitGroup
-	readCommentCounts         map[pullID]int
+	approvals               map[pullID]approvalSummary
+	approvalUpdates         chan approvalBatch
+	ctx                     context.Context
+	screen                  tcell.Screen
+	queries                 []search
+	limit                   int
+	results                 []searchResult
+	updates                 chan searchUpdate
+	details                 chan detailResult
+	commentUpdates          chan commentResult
+	browserErrors           chan error
+	browserError            error
+	tabs                    [len(_tabNames)]tab
+	active                  int
+	interval                time.Duration
+	view                    *openDetail
+	request                 uint64
+	cancelDetail            context.CancelFunc
+	mouseDown               bool
+	tabHits                 []tabHit
+	tabsAt                  int
+	repoFilter, filterInput string
+	editingFilter           bool
+	excludeDependabot       bool
+	workers                 sync.WaitGroup
+	readCommentCounts       map[pullID]int
 }
 
 type inboxOptions struct {
@@ -130,7 +147,7 @@ func newInbox(ctx context.Context, screen tcell.Screen, queries []search, opts i
 		queries:           queries,
 		limit:             opts.limit,
 		results:           make([]searchResult, len(queries)),
-		updates:           make(chan []searchResult),
+		updates:           make(chan searchUpdate),
 		details:           make(chan detailResult),
 		commentUpdates:    make(chan commentResult),
 		browserErrors:     make(chan error),
@@ -141,53 +158,86 @@ func newInbox(ctx context.Context, screen tcell.Screen, queries []search, opts i
 	}
 }
 
-func (a *inbox) refresh(manual bool) {
-	if a.refreshing {
-		a.refreshQueued = a.refreshQueued || manual
+func (a *inbox) refresh(tabIndex int, trigger refreshTrigger) {
+	current := &a.tabs[tabIndex]
+	if current.pending > 0 {
+		current.refreshQueued = current.refreshQueued || trigger == _manualRefresh
 		return
 	}
-	a.refreshing = true
+	var indices []int
+	for i, query := range a.queries {
+		if query.tab == tabIndex {
+			indices = append(indices, i)
+		}
+	}
+	if len(indices) == 0 {
+		return
+	}
+	current.pending = len(indices)
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
-		results := make([]searchResult, len(a.queries))
-		for i, query := range a.queries {
+		for _, i := range indices {
 			if a.ctx.Err() != nil {
 				return
 			}
-			pulls, err := fetchSearch(a.ctx, query, a.limit)
-			results[i] = searchResult{pulls: pulls, at: time.Now(), err: err}
-		}
-		select {
-		case a.updates <- results:
-		case <-a.ctx.Done():
+			pulls, err := fetchSearch(a.ctx, a.queries[i], a.limit)
+			result := searchResult{pulls: pulls, at: time.Now(), err: err}
+			select {
+			case a.updates <- searchUpdate{index: i, result: result}:
+			case <-a.ctx.Done():
+				return
+			}
 		}
 	}()
 }
 
-func (a *inbox) apply(results []searchResult) {
-	for i, result := range results {
-		if result.err != nil {
-			a.results[i].err = result.err
-			continue
-		}
-		a.results[i] = result
+func (a *inbox) applySearch(index int, result searchResult) {
+	if result.err != nil {
+		a.results[index].err = result.err
+		return
 	}
-	a.rebuildTabs()
+	tabIndex := a.queries[index].tab
+	a.results[index] = result
+	if !result.at.IsZero() {
+		a.tabs[tabIndex].hasResults = true
+	}
+	a.rebuildTab(tabIndex)
 }
 
-func (a *inbox) loadApprovals() {
-	if a.cancelApprovals != nil {
-		a.cancelApprovals()
+func (a *inbox) receiveSearch(update searchUpdate) {
+	tabIndex := a.queries[update.index].tab
+	current := &a.tabs[tabIndex]
+	a.applySearch(update.index, update.result)
+	current.pending--
+	if current.pending > 0 {
+		return
+	}
+	current.lastRefresh = update.result.at
+	if current.refreshQueued {
+		current.refreshQueued = false
+		a.refresh(tabIndex, _manualRefresh)
+		return
+	}
+	a.loadApprovals(tabIndex)
+}
+
+func (a *inbox) loadApprovals(tabIndex int) {
+	current := &a.tabs[tabIndex]
+	if current.cancelApprovals != nil {
+		current.cancelApprovals()
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	a.cancelApprovals = cancel
-	a.approvalGeneration++
-	generation := a.approvalGeneration
+	current.cancelApprovals = cancel
+	current.approvalGeneration++
+	generation := current.approvalGeneration
 
 	var ids []pullID
 	seen := make(map[pullID]bool)
-	for _, result := range a.results {
+	for i, result := range a.results {
+		if a.queries[i].tab != tabIndex {
+			continue
+		}
 		for _, pr := range result.pulls {
 			if seen[pr.id] {
 				continue
@@ -196,7 +246,6 @@ func (a *inbox) loadApprovals() {
 			seen[pr.id] = true
 		}
 	}
-	clear(a.approvals)
 	a.workers.Add(1)
 	go func() {
 		defer a.workers.Done()
@@ -204,7 +253,7 @@ func (a *inbox) loadApprovals() {
 		for start := 0; start < len(ids) && ctx.Err() == nil; start += batchSize {
 			summaries := fetchApprovals(ctx, ids[start:min(start+batchSize, len(ids))])
 			select {
-			case a.approvalUpdates <- approvalBatch{generation: generation, summaries: summaries}:
+			case a.approvalUpdates <- approvalBatch{tab: tabIndex, generation: generation, summaries: summaries}:
 			case <-ctx.Done():
 				return
 			}
@@ -214,47 +263,52 @@ func (a *inbox) loadApprovals() {
 
 func (a *inbox) rebuildTabs() {
 	for index := range a.tabs {
-		current := &a.tabs[index]
-		var selected pullID
-		if len(current.rows) > 0 {
-			selected = current.rows[current.selected].id
+		a.rebuildTab(index)
+	}
+}
+
+func (a *inbox) rebuildTab(index int) {
+	current := &a.tabs[index]
+	var selected pullID
+	if len(current.rows) > 0 {
+		selected = current.rows[current.selected].id
+	}
+	merged := make(map[pullID]listedPull)
+	for i, query := range a.queries {
+		if query.tab != index {
+			continue
 		}
-		merged := make(map[pullID]listedPull)
-		for i, query := range a.queries {
-			if query.tab != index {
+		for _, pr := range a.results[i].pulls {
+			if !strings.Contains(pr.id.repository, a.repoFilter) {
 				continue
 			}
-			for _, pr := range a.results[i].pulls {
-				if !strings.Contains(pr.id.repository, a.repoFilter) {
-					continue
-				}
-				if index == _reviewTab && a.excludeDependabot && isDependabot(pr.author) {
-					continue
-				}
-				row, exists := merged[pr.id]
-				if !exists || pr.updated.After(row.updated) {
-					row.pull = pr
-				}
-				row.reasons = append(row.reasons, query.reason)
-				merged[pr.id] = row
+			if index == _reviewTab && a.excludeDependabot && isDependabot(pr.author) {
+				continue
 			}
+			row, exists := merged[pr.id]
+			if !exists || pr.updated.After(row.updated) {
+				row.pull = pr
+			}
+			row.reasons = append(row.reasons, query.reason)
+			merged[pr.id] = row
 		}
-		current.rows = current.rows[:0]
-		for _, row := range merged {
-			current.rows = append(current.rows, row)
+	}
+	current.rows = current.rows[:0]
+	for _, row := range merged {
+		current.rows = append(current.rows, row)
+	}
+	sort.Slice(current.rows, func(i, j int) bool {
+		left, right := current.rows[i], current.rows[j]
+		if left.updated.Equal(right.updated) {
+			return left.id.url() < right.id.url()
 		}
-		sort.Slice(current.rows, func(i, j int) bool {
-			left, right := current.rows[i], current.rows[j]
-			if left.updated.Equal(right.updated) {
-				return left.id.url() < right.id.url()
-			}
-			return left.updated.After(right.updated)
-		})
-		current.selected = max(0, min(current.selected, len(current.rows)-1))
-		for i, row := range current.rows {
-			if row.id == selected {
-				current.selected = i
-			}
+		return left.updated.After(right.updated)
+	})
+	current.selected = max(0, min(current.selected, len(current.rows)-1))
+	for i, row := range current.rows {
+		if row.id == selected {
+			current.selected = i
+			break
 		}
 	}
 }
@@ -347,7 +401,7 @@ func (a *inbox) status() string {
 		}
 		limited = limited || len(result.pulls) >= a.limit
 	}
-	if a.refreshing {
+	if a.tabs[a.active].pending > 0 {
 		issues = append([]string{"Refreshing..."}, issues...)
 	}
 	if successes > 0 {
@@ -369,6 +423,10 @@ func (a *inbox) status() string {
 func (a *inbox) changeTab(index int) {
 	a.closeDetail()
 	a.active = (index + len(a.tabs)) % len(a.tabs)
+	current := &a.tabs[a.active]
+	if current.lastRefresh.IsZero() || (a.interval > 0 && time.Since(current.lastRefresh) >= a.interval) {
+		a.refresh(a.active, _automaticRefresh)
+	}
 }
 
 func (a *inbox) move(delta int) {
@@ -381,25 +439,20 @@ func (a *inbox) move(delta int) {
 }
 
 func (a *inbox) run(events <-chan tcell.Event, interval time.Duration) {
+	a.interval = interval
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	defer a.closeDetail()
-	a.refresh(false)
+	a.refresh(a.active, _automaticRefresh)
 	for {
 		a.draw()
 		select {
 		case <-a.ctx.Done():
 			return
 		case <-ticker.C:
-			a.refresh(false)
-		case results := <-a.updates:
-			a.apply(results)
-			a.loadApprovals()
-			a.refreshing = false
-			if a.refreshQueued {
-				a.refreshQueued = false
-				a.refresh(true)
-			}
+			a.refresh(a.active, _automaticRefresh)
+		case update := <-a.updates:
+			a.receiveSearch(update)
 		case result := <-a.details:
 			if a.view != nil && a.request == result.request {
 				a.view.loading = false
@@ -422,7 +475,7 @@ func (a *inbox) run(events <-chan tcell.Event, interval time.Duration) {
 				}
 			}
 		case batch := <-a.approvalUpdates:
-			if batch.generation == a.approvalGeneration {
+			if batch.generation == a.tabs[batch.tab].approvalGeneration {
 				for id, summary := range batch.summaries {
 					a.approvals[id] = summary
 				}

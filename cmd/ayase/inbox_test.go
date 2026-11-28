@@ -14,13 +14,19 @@ import (
 	"github.com/gdamore/tcell/v2"
 )
 
+func applySearchResults(a *inbox, results []searchResult) {
+	for i, result := range results {
+		a.applySearch(i, result)
+	}
+}
+
 func TestRefreshRetainsFailedSearchAndSelectedPull(t *testing.T) {
 	queries := searches(searchOptions{teams: []string{"acme/frontend"}})
 	a := newInbox(context.Background(), nil, queries, inboxOptions{limit: 100})
 	first := testPullID(t, "https://github.com/Acme/web/pull/1")
 	second := testPullID(t, "https://github.com/acme/web/pull/2")
 	now := time.Now()
-	a.apply([]searchResult{
+	applySearchResults(a, []searchResult{
 		{pulls: []pull{{id: first, updated: now}, {id: second, updated: now.Add(-time.Minute)}}, at: now},
 		{pulls: []pull{{id: second, updated: now}}, at: now},
 		{at: now},
@@ -30,7 +36,7 @@ func TestRefreshRetainsFailedSearchAndSelectedPull(t *testing.T) {
 		t.Fatalf("review requests were not merged: %+v", a.tabs[_reviewTab].rows)
 	}
 	a.tabs[_reviewTab].selected = 1
-	a.apply([]searchResult{
+	applySearchResults(a, []searchResult{
 		{pulls: []pull{{id: second, updated: now.Add(time.Minute)}}, at: now.Add(time.Minute)},
 		{err: errors.New("timeout")},
 		{at: now},
@@ -101,14 +107,21 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 		cancel()
 		a.workers.Wait()
 	}()
-	a.refresh(false)
-	select {
-	case result := <-a.updates:
-		a.apply(result)
-		a.refreshing = false
-	case <-ctx.Done():
-		t.Fatal("search timed out")
+	receiveSearch := func() {
+		t.Helper()
+		select {
+		case update := <-a.updates:
+			a.receiveSearch(update)
+		case <-ctx.Done():
+			t.Fatal("search timed out")
+		}
 	}
+	a.refresh(_reviewTab, _automaticRefresh)
+	receiveSearch()
+	if a.tabs[_reviewTab].pending != 1 || len(a.tabs[_reviewTab].rows) != 1 || a.tabs[_mineTab].pending != 0 {
+		t.Fatal("first result should appear while the review tab is still loading and Mine is idle")
+	}
+	receiveSearch()
 
 	id := a.tabs[_reviewTab].rows[0].id
 	approval := fetchApprovals(ctx, []pullID{id})[id]
@@ -117,13 +130,31 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 	}
 	a.approvals[id] = approval
 	a.draw()
-	a.handle(tcell.NewEventMouse(1, 2, tcell.Button1, tcell.ModNone))
-	a.handle(tcell.NewEventMouse(1, 2, tcell.ButtonNone, tcell.ModNone))
+	width, _ := screen.Size()
+	var reviewMeta strings.Builder
+	for x := 2; x < width; x++ {
+		char, _, _, _ := screen.GetContent(x, a.tabsAt+2)
+		reviewMeta.WriteRune(char)
+	}
+	if got := strings.TrimSpace(reviewMeta.String()); got != "@mika  |  2 unread" {
+		t.Fatalf("review metadata = %q, want only author and unread count", got)
+	}
+	for _, hit := range a.tabHits {
+		if hit.index == _mineTab {
+			x, y := hit.start%width, 1+hit.start/width
+			a.handle(tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone))
+			a.handle(tcell.NewEventMouse(x, y, tcell.ButtonNone, tcell.ModNone))
+			break
+		}
+	}
 	if a.active != _mineTab {
 		t.Fatalf("clicked tab index = %d, want Mine", a.active)
 	}
+	if a.tabs[_mineTab].pending != 1 || a.tabs[_dependabotTab].pending != 0 {
+		t.Fatal("selecting Mine should load only that tab")
+	}
+	receiveSearch()
 	a.draw()
-	width, _ := screen.Size()
 	when := a.tabs[_mineTab].rows[0].updated.Local().Format("Jan 2 15:04")
 	for offset, want := range when {
 		char, _, style, _ := screen.GetContent(width-len(when)+offset, a.tabsAt)
@@ -299,7 +330,7 @@ func TestRepositoryFilterAndDependabotExclusion(t *testing.T) {
 	human := pull{id: testPullID(t, "https://github.com/acme/api/pull/1"), author: "mika"}
 	bot := pull{id: testPullID(t, "https://github.com/acme/api/pull/2"), author: "dependabot[bot]"}
 	other := pull{id: testPullID(t, "https://github.com/acme/web/pull/3"), author: "mika"}
-	a.apply([]searchResult{{pulls: []pull{human, bot, other}}, {}, {}, {pulls: []pull{bot}}})
+	applySearchResults(a, []searchResult{{pulls: []pull{human, bot, other}}, {}, {}, {pulls: []pull{bot}}})
 	if len(a.tabs[_reviewTab].rows) != 2 || len(a.tabs[_dependabotTab].rows) != 1 {
 		t.Fatal("Dependabot should be excluded only from Need to review")
 	}

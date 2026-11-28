@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -83,7 +84,7 @@ func (a *inbox) handle(event tcell.Event) bool {
 			case 'q':
 				return false
 			case 'r':
-				a.refresh(true)
+				a.refresh(a.active, _manualRefresh)
 				if a.view != nil {
 					a.loadDetail()
 				}
@@ -211,7 +212,10 @@ func (a *inbox) drawTabs(width int, height int) {
 	x, y := 0, 1
 	a.tabHits = a.tabHits[:0]
 	for i, name := range _tabNames {
-		label := fmt.Sprintf(" %s %d ", name, len(a.tabs[i].rows))
+		label := " " + name + " "
+		if a.tabs[i].hasResults {
+			label += strconv.Itoa(len(a.tabs[i].rows)) + " "
+		}
 		size := len(label)
 		if x > 0 && x+size > width {
 			x, y = 0, y+1
@@ -294,13 +298,11 @@ const _listRowHeight = 4
 func (a *inbox) drawList(width, height int) {
 	current := &a.tabs[a.active]
 	if len(current.rows) == 0 {
-		if !a.refreshing && a.status() != "" {
-			for i, query := range a.queries {
-				if query.tab == a.active && !a.results[i].at.IsZero() {
-					a.put(0, a.tabsAt, _muted, "No matching PRs")
-					break
-				}
-			}
+		switch {
+		case current.pending > 0:
+			a.put(0, a.tabsAt, _muted, "Loading PRs...")
+		case current.hasResults:
+			a.put(0, a.tabsAt, _muted, "No matching PRs")
 		}
 		return
 	}
@@ -341,9 +343,11 @@ func (a *inbox) drawList(width, height int) {
 		}
 		meta := author
 		if unread := row.comments - a.readCommentCounts[row.id]; unread > 0 {
-			meta += fmt.Sprintf("  |  %d unread", unread)
+			meta += "  |  " + strconv.Itoa(unread) + " unread"
 		}
-		meta += "  |  " + a.rowState(row)
+		if a.active != _reviewTab {
+			meta += "  |  " + a.rowState(row)
+		}
 		a.put(2, y+2, tcell.StyleDefault, truncate(meta, width-2))
 		if approval, ok := a.approvals[row.id]; ok && y+3 < height-2 {
 			approvalStyle := tcell.StyleDefault

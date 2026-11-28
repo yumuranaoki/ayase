@@ -35,7 +35,7 @@ go run ./cmd/ayase
 
 ## Usage & Search Scope
 
-By default, Ayase searches repositories accessible to your authenticated `gh` account, fetching up to 100 PRs per tab and refreshing every hour.
+Ayase searches repositories accessible to your authenticated `gh` account. It loads the review tab at startup and fetches the other tabs when you first open them. Search results appear as they arrive. The active tab refreshes every hour by default, and Ayase refreshes older results when you revisit a tab. Each search fetches up to 100 PRs by default.
 
 ### Tabs
 
@@ -72,7 +72,7 @@ Run `ayase -help` for all available flags.
 | Back to list | `Delete` or `Backspace` |
 | Open PR in browser | `o` |
 | Filter by repository | `/` (or click `Repo:`), type query, `Enter` |
-| Refresh now | `r` |
+| Refresh the current tab | `r` |
 | Quit | `q` or `Ctrl+C` |
 
 The list shows unread conversation comments for the current Ayase session. Opening the comments view marks the fetched comments as read. The count uses the difference from the last viewed total, so deletions can affect it. GitHub notification read state is managed separately.
