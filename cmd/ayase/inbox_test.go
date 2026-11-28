@@ -45,11 +45,29 @@ func TestRefreshRetainsFailedSearchAndSelectedPull(t *testing.T) {
 	}
 }
 
+type mouseTrackingScreen struct {
+	tcell.SimulationScreen
+	mouseEnabled bool
+}
+
+func (s *mouseTrackingScreen) EnableMouse(flags ...tcell.MouseFlags) {
+	s.SimulationScreen.EnableMouse(flags...)
+	s.mouseEnabled = true
+}
+
+func (s *mouseTrackingScreen) DisableMouse() {
+	s.SimulationScreen.DisableMouse()
+	s.mouseEnabled = false
+}
+
 func TestNarrowPaneClickOpensPRAndFetchesDetail(t *testing.T) {
 	dir := t.TempDir()
 	fake := `#!/bin/sh
 case "$1 $2" in
-  'search prs') printf '%s\n' '[{"url":"https://github.com/acme/api/pull/42","title":"日本語のタイトル","author":{"login":"mika"},"updatedAt":"2026-01-01T00:00:00Z"}]' ;;
+  'search prs') printf '%s\n' '[{"url":"https://github.com/acme/api/pull/42","title":"日本語のタイトル","author":{"login":"mika"},"updatedAt":"2026-01-01T00:00:00Z","commentsCount":2}]' ;;
+  'api --paginate')
+    test "$3" = '--slurp' && test "$4" = 'repos/acme/api/issues/42/comments?per_page=100' || exit 1
+    printf '%s\n' '[[{"body":"First comment","created_at":"2026-01-01T00:00:00Z","user":{"login":"taro"}}],[{"body":"Second comment","created_at":"2026-01-01T01:00:00Z","user":{"login":"hanako"}}]]' ;;
   'api graphql')
     printf '%s\n' '{"data":{"p0":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":{"login":"taro"}},{"state":"DISMISSED","author":{"login":"hanako"}},{"state":"CHANGES_REQUESTED","author":{"login":"mika"}}]}}}}}' ;;
   'pr view')
@@ -69,11 +87,12 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	screen := tcell.NewSimulationScreen("UTF-8")
+	screen := &mouseTrackingScreen{SimulationScreen: tcell.NewSimulationScreen("UTF-8")}
 	if err := screen.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer screen.Fini()
+	screen.EnableMouse(tcell.MouseButtonEvents)
 	screen.SetSize(24, 20)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	queries := searches(searchOptions{dependabotRepos: []string{"acme/api"}})
@@ -118,8 +137,10 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 	if char != '日' || attrs&tcell.AttrBold == 0 {
 		t.Fatalf("expected a bold title on the second line, got %q with attributes %v", char, attrs)
 	}
-	if char, _, _, _ := screen.GetContent(2, a.tabsAt+2); char != '@' {
-		t.Fatalf("author should appear first on the metadata line, got %q", char)
+	for offset, want := range "@mika  |  2 unread" {
+		if char, _, _, _ := screen.GetContent(2+offset, a.tabsAt+2); char != want {
+			t.Fatalf("expected unread count on the metadata line, got %q at offset %d", char, offset)
+		}
 	}
 	char, _, style, _ = screen.GetContent(2, a.tabsAt+3)
 	foreground, _, _ := style.Decompose()
@@ -138,6 +159,9 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 	a.handle(tcell.NewEventMouse(1, a.tabsAt, tcell.Button1, tcell.ModNone))
 	if a.view == nil || a.view.row.id.number != 42 {
 		t.Fatal("click did not open the PR")
+	}
+	if screen.mouseEnabled {
+		t.Fatal("PR details must release mouse capture for terminal text selection")
 	}
 	select {
 	case result := <-a.details:
@@ -177,9 +201,26 @@ printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 	if !strings.Contains(strings.ReplaceAll(painted.String(), " ", ""), "本文のテスト") {
 		t.Fatalf("PR body missing from screen: %q", painted.String())
 	}
-	a.handle(tcell.NewEventKey(tcell.KeyEsc, 0, tcell.ModNone))
+	select {
+	case result := <-a.commentUpdates:
+		if result.err != nil || len(result.comments) != 2 || result.comments[1].Body != "Second comment" {
+			t.Fatalf("unexpected paginated comments: %+v", result)
+		}
+		a.view.comments = result.comments
+		a.view.commentsLoading = false
+	case <-ctx.Done():
+		t.Fatal("comments timed out")
+	}
+	a.handle(tcell.NewEventKey(tcell.KeyRune, 'c', tcell.ModNone))
+	if !a.view.showComments || a.readCommentCounts[id] != 2 {
+		t.Fatal("opening comments should mark the fetched comments as read")
+	}
+	a.handle(tcell.NewEventKey(tcell.KeyDelete, 0, tcell.ModNone))
 	if a.view != nil || a.active != _mineTab || a.tabs[_mineTab].selected != 0 {
-		t.Fatal("Esc did not return to the previous selection")
+		t.Fatal("Delete did not return to the previous selection")
+	}
+	if !screen.mouseEnabled || a.mouseDown {
+		t.Fatal("returning to the list must restore mouse capture and accept the next click")
 	}
 }
 

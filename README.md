@@ -64,13 +64,18 @@ Run `ayase -help` for all available flags.
 | Action | Key / Mouse |
 | --- | --- |
 | Switch tabs | `Tab`, `Shift+Tab`, or click tab |
-| Navigate list / Scroll details | `↑`, `↓`, or mouse wheel |
+| Navigate list | `↑`, `↓`, or mouse wheel |
+| Scroll details | `↑`, `↓`, `Page Up`, or `Page Down` |
+| Select text in details | Drag with the mouse using your terminal or multiplexer |
+| Switch between description and comments | `c` in PR details |
 | Open PR details | `Enter` or click PR row |
-| Back to list | `Esc` |
+| Back to list | `Delete` or `Backspace` |
 | Open PR in browser | `o` |
 | Filter by repository | `/` (or click `Repo:`), type query, `Enter` |
 | Refresh now | `r` |
 | Quit | `q` or `Ctrl+C` |
+
+The list shows unread conversation comments for the current Ayase session. Opening the comments view marks the fetched comments as read. The count uses the difference from the last viewed total, so deletions can affect it. GitHub notification read state is managed separately.
 
 ## Agent Skill
 

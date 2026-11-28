@@ -51,13 +51,23 @@ type detailResult struct {
 	err     error
 }
 
+type commentResult struct {
+	request  uint64
+	comments []pullComment
+	err      error
+}
+
 type openDetail struct {
-	row     listedPull
-	data    *detail
-	body    string
-	err     error
-	loading bool
-	scroll  int
+	row             listedPull
+	data            *detail
+	body            string
+	err             error
+	loading         bool
+	scroll          int
+	showComments    bool
+	comments        []pullComment
+	commentsErr     error
+	commentsLoading bool
 }
 
 type inbox struct {
@@ -72,6 +82,7 @@ type inbox struct {
 	results                   []searchResult
 	updates                   chan []searchResult
 	details                   chan detailResult
+	commentUpdates            chan commentResult
 	browserErrors             chan error
 	browserError              error
 	tabs                      [len(_tabNames)]tab
@@ -87,6 +98,7 @@ type inbox struct {
 	editingFilter             bool
 	excludeDependabot         bool
 	workers                   sync.WaitGroup
+	readCommentCounts         map[pullID]int
 }
 
 type inboxOptions struct {
@@ -120,9 +132,11 @@ func newInbox(ctx context.Context, screen tcell.Screen, queries []search, opts i
 		results:           make([]searchResult, len(queries)),
 		updates:           make(chan []searchResult),
 		details:           make(chan detailResult),
+		commentUpdates:    make(chan commentResult),
 		browserErrors:     make(chan error),
 		approvals:         make(map[pullID]approvalSummary),
 		approvalUpdates:   make(chan approvalBatch),
+		readCommentCounts: make(map[pullID]int),
 		excludeDependabot: opts.excludeDependabot,
 	}
 }
@@ -250,7 +264,10 @@ func (a *inbox) closeDetail() {
 		a.cancelDetail()
 		a.cancelDetail = nil
 	}
-	a.view = nil
+	if a.view != nil {
+		a.view = nil
+		a.screen.EnableMouse(tcell.MouseButtonEvents)
+	}
 }
 
 func (a *inbox) loadDetail() {
@@ -260,6 +277,8 @@ func (a *inbox) loadDetail() {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.cancelDetail = cancel
 	a.view.loading = true
+	a.view.commentsLoading = true
+	a.view.commentsErr = nil
 	a.view.err = nil
 	a.request++
 	request, id := a.request, a.view.row.id
@@ -268,15 +287,30 @@ func (a *inbox) loadDetail() {
 	go func() {
 		defer a.workers.Done()
 		data, err := fetchDetail(ctx, id)
-		var body string
+		result := detailResult{request: request, data: data, err: err}
 		if err == nil {
-			body = renderDescription(ctx, data.Body, width)
+			result.body = renderDescription(ctx, data.Body, width)
 		}
 		select {
-		case a.details <- detailResult{request: request, data: data, body: body, err: err}:
+		case a.details <- result:
 		case <-ctx.Done():
+			return
+		}
+		if err == nil {
+			comments, err := fetchComments(ctx, id)
+			select {
+			case a.commentUpdates <- commentResult{request: request, comments: comments, err: err}:
+			case <-ctx.Done():
+			}
 		}
 	}()
+}
+
+func (a *inbox) markCommentsRead() {
+	view := a.view
+	if view.showComments && !view.commentsLoading && view.data != nil && view.err == nil && view.commentsErr == nil {
+		a.readCommentCounts[view.row.id] = len(view.comments)
+	}
 }
 
 func (a *inbox) openSelected() {
@@ -285,6 +319,9 @@ func (a *inbox) openSelected() {
 		return
 	}
 	a.view = &openDetail{row: current.rows[current.selected]}
+	// Let the terminal or multiplexer handle drag selection in PR details.
+	a.screen.DisableMouse()
+	a.mouseDown = false
 	a.loadDetail()
 }
 
@@ -370,6 +407,18 @@ func (a *inbox) run(events <-chan tcell.Event, interval time.Duration) {
 				if result.err == nil {
 					a.view.data = &result.data
 					a.view.body = result.body
+				} else {
+					a.view.commentsLoading = false
+					a.view.commentsErr = result.err
+				}
+			}
+		case result := <-a.commentUpdates:
+			if a.view != nil && a.request == result.request {
+				a.view.commentsLoading = false
+				a.view.commentsErr = result.err
+				if result.err == nil {
+					a.view.comments = result.comments
+					a.markCommentsRead()
 				}
 			}
 		case batch := <-a.approvalUpdates:
