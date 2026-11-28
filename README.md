@@ -43,7 +43,7 @@ By default, Ayase searches repositories accessible to your authenticated `gh` ac
 | --- | --- |
 | `Need to review` | Open PRs requesting review from you or your teams (excludes drafts and Dependabot by default). |
 | `Mine` | Open PRs created by you, including drafts. |
-| `Dependabot` | Open PRs created by Dependabot. |
+| `Dependabot` | Open PRs created by Dependabot that are assigned to you or request your review directly. |
 
 ### CLI Options
 

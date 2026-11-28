@@ -63,7 +63,7 @@ esac
 	}
 	const fakeGlow = `#!/bin/sh
 test "$(cat)" = '**本文のテスト**' || exit 1
-printf '\033[1m本文のテスト\033[0m\n'
+printf '\033[38;5;45;48;2;12;34;56;1m本文のテスト\033[0m\n'
 `
 	if err := os.WriteFile(filepath.Join(dir, "glow"), []byte(fakeGlow), 0o700); err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ printf '\033[1m本文のテスト\033[0m\n'
 		if result.err != nil || result.data.checks() != "Passing" || result.data.Body != "**本文のテスト**" {
 			t.Fatalf("unexpected details: %+v", result)
 		}
-		if result.body != "本文のテスト" {
+		if clean(result.body) != "本文のテスト" {
 			t.Fatalf("expected rendered Markdown from Glow, got %q", result.body)
 		}
 		a.view.data = &result.data
@@ -163,8 +163,16 @@ printf '\033[1m本文のテスト\033[0m\n'
 	}
 	cells, _, _ := screen.GetContents()
 	var painted strings.Builder
+	styledBody := false
 	for _, cell := range cells {
 		painted.WriteString(string(cell.Runes))
+		if string(cell.Runes) == "本" {
+			fg, bg, attrs := cell.Style.Decompose()
+			styledBody = fg == tcell.PaletteColor(45) && bg == tcell.NewRGBColor(12, 34, 56) && attrs&tcell.AttrBold != 0
+		}
+	}
+	if !styledBody {
+		t.Fatal("PR body did not retain its Glow foreground, background, and bold styling")
 	}
 	if !strings.Contains(strings.ReplaceAll(painted.String(), " ", ""), "本文のテスト") {
 		t.Fatalf("PR body missing from screen: %q", painted.String())

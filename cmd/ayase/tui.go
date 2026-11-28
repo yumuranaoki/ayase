@@ -393,19 +393,30 @@ func (a *inbox) drawDetail(width, height int) {
 		text = append(text, "", "Description", "")
 		if strings.TrimSpace(data.Body) == "" {
 			text = append(text, "No description")
-		} else {
-			text = append(text, view.body)
 		}
 	}
-	text = append(text, "", row.id.url())
 	for _, field := range text {
 		lines = append(lines, wrap(field, width)...)
 	}
+	bodyStart := len(lines)
+	var body [][]descriptionCell
+	if view.data != nil && strings.TrimSpace(view.data.Body) != "" {
+		body = descriptionLines(view.body, width)
+		lines = append(lines, make([]string, len(body))...)
+	}
+	lines = append(lines, "")
+	lines = append(lines, wrap(row.id.url(), width)...)
 	page := max(1, height-2-a.tabsAt)
 	view.scroll = min(view.scroll, max(0, len(lines)-page))
 	for i, line := range lines[view.scroll:min(len(lines), view.scroll+page)] {
 		style := tcell.StyleDefault
 		lineIndex := view.scroll + i
+		if bodyIndex := lineIndex - bodyStart; bodyIndex >= 0 && bodyIndex < len(body) {
+			for _, cell := range body[bodyIndex] {
+				a.screen.SetContent(cell.x, a.tabsAt+i, cell.runes[0], cell.runes[1:], cell.style)
+			}
+			continue
+		}
 		switch {
 		case lineIndex >= titleStart && lineIndex < titleEnd:
 			style = _titleStyle

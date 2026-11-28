@@ -22,8 +22,13 @@ func TestReviewSearchIncludesTeamsWithoutDependabotScope(t *testing.T) {
 			t.Fatalf("unexpected review search: %s", args)
 		}
 	}
-	if args := strings.Join(queries[3].args, " "); !strings.Contains(args, "--repo=acme/dependencies") {
-		t.Fatalf("unexpected Dependabot search: %s", args)
+	for i, qualifier := range []string{"--assignee=@me", "user-review-requested:@me"} {
+		query := queries[3+i]
+		args := strings.Join(query.args, " ")
+		if query.tab != _dependabotTab || !strings.Contains(args, "--repo=acme/dependencies") ||
+			!strings.Contains(args, "--app=dependabot") || !strings.Contains(args, qualifier) {
+			t.Fatalf("unexpected Dependabot search: %s", args)
+		}
 	}
 	queries = searches(searchOptions{
 		dependabotRepos: []string{"acme/dependencies"},

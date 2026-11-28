@@ -147,7 +147,8 @@ func searches(opts searchOptions) []search {
 	}
 	result = append(result,
 		search{tab: _mineTab, reason: "Open", args: []string{"--author=@me"}},
-		search{tab: _dependabotTab, reason: "Dependabot", args: []string{"--app=dependabot"}},
+		search{tab: _dependabotTab, reason: "Assigned to you", args: []string{"--app=dependabot", "--assignee=@me"}},
+		search{tab: _dependabotTab, reason: "Review requested from you", args: []string{"--app=dependabot", "user-review-requested:@me"}},
 	)
 	dependabotRepos := opts.dependabotRepos
 	if len(dependabotRepos) == 0 {
