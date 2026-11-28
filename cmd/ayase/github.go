@@ -61,6 +61,7 @@ type pull struct {
 	title, author string
 	draft         bool
 	updated       time.Time
+	comments      int
 }
 
 func isDependabot(login string) bool {
@@ -208,10 +209,11 @@ func fetchSearch(ctx context.Context, query search, limit int) ([]pull, error) {
 		Author  struct {
 			Login string `json:"login"`
 		} `json:"author"`
-		UpdatedAt time.Time `json:"updatedAt"`
+		UpdatedAt     time.Time `json:"updatedAt"`
+		CommentsCount int       `json:"commentsCount"`
 	}
 	args := []string{"search", "prs", "--state=open", "--sort=updated", "--order=desc",
-		"--limit=" + strconv.Itoa(limit), "--json=url,title,isDraft,author,updatedAt"}
+		"--limit=" + strconv.Itoa(limit), "--json=url,title,isDraft,author,updatedAt,commentsCount"}
 	for _, arg := range query.args {
 		if strings.HasPrefix(arg, "--") {
 			args = append(args, arg)
@@ -242,14 +244,36 @@ func fetchSearch(ctx context.Context, query search, limit int) ([]pull, error) {
 			continue
 		}
 		rows = append(rows, pull{
-			id:      id,
-			title:   item.Title,
-			author:  item.Author.Login,
-			draft:   item.IsDraft,
-			updated: item.UpdatedAt,
+			id:       id,
+			title:    item.Title,
+			author:   item.Author.Login,
+			draft:    item.IsDraft,
+			updated:  item.UpdatedAt,
+			comments: item.CommentsCount,
 		})
 	}
 	return rows, nil
+}
+
+type pullComment struct {
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+	User      struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+func fetchComments(ctx context.Context, id pullID) ([]pullComment, error) {
+	var pages [][]pullComment
+	endpoint := fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", id.repository, id.number)
+	if err := ghJSON(ctx, &pages, "api", "--paginate", "--slurp", endpoint); err != nil {
+		return nil, err
+	}
+	var comments []pullComment
+	for _, page := range pages {
+		comments = append(comments, page...)
+	}
+	return comments, nil
 }
 
 func fetchDetail(ctx context.Context, id pullID) (detail, error) {

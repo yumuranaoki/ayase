@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -32,7 +33,7 @@ func (a *inbox) handle(event tcell.Event) bool {
 	case *tcell.EventResize:
 		a.screen.Sync()
 	case *tcell.EventMouse:
-		if a.editingFilter {
+		if a.editingFilter || a.view != nil {
 			return true
 		}
 		x, y := event.Position()
@@ -45,7 +46,7 @@ func (a *inbox) handle(event tcell.Event) bool {
 		case buttons&tcell.Button1 != 0 && !a.mouseDown:
 			a.click(x, y)
 		}
-		a.mouseDown = buttons&tcell.Button1 != 0
+		a.mouseDown = a.view == nil && buttons&tcell.Button1 != 0
 	case *tcell.EventKey:
 		if a.editingFilter {
 			return a.handleFilter(event)
@@ -62,7 +63,7 @@ func (a *inbox) handle(event tcell.Event) bool {
 			a.changeTab(a.active + 1)
 		case tcell.KeyBacktab:
 			a.changeTab(a.active - 1)
-		case tcell.KeyEsc:
+		case tcell.KeyDelete, tcell.KeyBackspace, tcell.KeyBackspace2:
 			a.closeDetail()
 		case tcell.KeyEnter:
 			if a.view == nil {
@@ -83,12 +84,18 @@ func (a *inbox) handle(event tcell.Event) bool {
 			case 'q':
 				return false
 			case 'r':
-				a.refresh(true)
+				a.refresh(a.active, _manualRefresh)
 				if a.view != nil {
 					a.loadDetail()
 				}
 			case 'o':
 				a.openBrowser()
+			case 'c':
+				if a.view != nil {
+					a.view.showComments = !a.view.showComments
+					a.view.scroll = 0
+					a.markCommentsRead()
+				}
 			}
 		}
 	}
@@ -205,7 +212,10 @@ func (a *inbox) drawTabs(width int, height int) {
 	x, y := 0, 1
 	a.tabHits = a.tabHits[:0]
 	for i, name := range _tabNames {
-		label := fmt.Sprintf(" %s %d ", name, len(a.tabs[i].rows))
+		label := " " + name + " "
+		if a.tabs[i].hasResults {
+			label += strconv.Itoa(len(a.tabs[i].rows)) + " "
+		}
 		size := len(label)
 		if x > 0 && x+size > width {
 			x, y = 0, y+1
@@ -257,12 +267,15 @@ func (a *inbox) draw() {
 	a.put(0, height-2, statusStyle, status)
 	help := "/ Repo  Tab Switch  Enter Open  r Refresh  q Quit"
 	if a.view != nil {
-		help = "/ Repo  Esc Back  o GitHub  r Refresh  q Quit"
+		help = "c Comments  Del Back  o GitHub  r Refresh  q Quit"
+		if a.view.showComments {
+			help = "c Description  Del Back  o GitHub  r Refresh  q Quit"
+		}
 	}
 	if width < len(help) {
 		help = "/ Tab Enter r q"
 		if a.view != nil {
-			help = "/ Esc o r q"
+			help = "c Del o r q"
 		}
 	}
 	if a.editingFilter {
@@ -285,13 +298,11 @@ const _listRowHeight = 4
 func (a *inbox) drawList(width, height int) {
 	current := &a.tabs[a.active]
 	if len(current.rows) == 0 {
-		if !a.refreshing && a.status() != "" {
-			for i, query := range a.queries {
-				if query.tab == a.active && !a.results[i].at.IsZero() {
-					a.put(0, a.tabsAt, _muted, "No matching PRs")
-					break
-				}
-			}
+		switch {
+		case current.pending > 0:
+			a.put(0, a.tabsAt, _muted, "Loading PRs...")
+		case current.hasResults:
+			a.put(0, a.tabsAt, _muted, "No matching PRs")
 		}
 		return
 	}
@@ -330,7 +341,13 @@ func (a *inbox) drawList(width, height int) {
 		if row.author != "" {
 			author = "@" + row.author
 		}
-		meta := author + "  |  " + a.rowState(row)
+		meta := author
+		if unread := row.comments - a.readCommentCounts[row.id]; unread > 0 {
+			meta += "  |  " + strconv.Itoa(unread) + " unread"
+		}
+		if a.active != _reviewTab {
+			meta += "  |  " + a.rowState(row)
+		}
 		a.put(2, y+2, tcell.StyleDefault, truncate(meta, width-2))
 		if approval, ok := a.approvals[row.id]; ok && y+3 < height-2 {
 			approvalStyle := tcell.StyleDefault
@@ -344,7 +361,7 @@ func (a *inbox) drawList(width, height int) {
 
 func (a *inbox) rowState(row listedPull) string {
 	if a.active == 0 {
-		return "Review requested: " + strings.Join(row.reasons, ", ")
+		return strings.Join(row.reasons, ", ")
 	}
 	if row.draft {
 		return "Draft"
@@ -390,9 +407,28 @@ func (a *inbox) drawDetail(width, height int) {
 			review = "No decision"
 		}
 		text = append(text, "CI: "+data.checks()+" | PR review: "+review)
-		text = append(text, "", "Description", "")
-		if strings.TrimSpace(data.Body) == "" {
-			text = append(text, "No description")
+		if view.showComments {
+			text = append(text, "", "Comments", "")
+			switch {
+			case view.commentsLoading:
+				text = append(text, "Loading comments...")
+			case view.commentsErr != nil:
+				text = append(text, "Comment fetch failed: "+view.commentsErr.Error())
+			case len(view.comments) == 0:
+				text = append(text, "No comments")
+			}
+			for _, comment := range view.comments {
+				author := "Unknown author"
+				if comment.User.Login != "" {
+					author = "@" + comment.User.Login
+				}
+				text = append(text, author+"  "+comment.CreatedAt.Local().Format("2006-01-02 15:04"), comment.Body, "")
+			}
+		} else {
+			text = append(text, "", "Description", "")
+			if strings.TrimSpace(data.Body) == "" {
+				text = append(text, "No description")
+			}
 		}
 	}
 	for _, field := range text {
@@ -400,7 +436,7 @@ func (a *inbox) drawDetail(width, height int) {
 	}
 	bodyStart := len(lines)
 	var body [][]descriptionCell
-	if view.data != nil && strings.TrimSpace(view.data.Body) != "" {
+	if view.data != nil && !view.showComments && strings.TrimSpace(view.data.Body) != "" {
 		body = descriptionLines(view.body, width)
 		lines = append(lines, make([]string, len(body))...)
 	}
@@ -422,11 +458,11 @@ func (a *inbox) drawDetail(width, height int) {
 			style = _titleStyle
 		case strings.HasPrefix(line, "CI: Passing"):
 			style = _success
-		case strings.HasPrefix(line, "CI: Failing"), strings.HasPrefix(line, "Detail fetch failed"):
+		case strings.HasPrefix(line, "CI: Failing"), strings.HasPrefix(line, "Detail fetch failed"), strings.HasPrefix(line, "Comment fetch failed"):
 			style = _failure
 		case strings.HasPrefix(line, "CI: Pending"):
 			style = _warning
-		case line == "Description":
+		case line == "Description", line == "Comments":
 			style = _accent
 		}
 		a.put(0, a.tabsAt+i, style, line)
