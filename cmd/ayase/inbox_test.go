@@ -54,11 +54,18 @@ case "$1 $2" in
     printf '%s\n' '{"data":{"p0":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[{"state":"APPROVED","author":{"login":"taro"}},{"state":"DISMISSED","author":{"login":"hanako"}},{"state":"CHANGES_REQUESTED","author":{"login":"mika"}}]}}}}}' ;;
   'pr view')
     test "$3" = "https://github.com/acme/api/pull/42" || exit 1
-    printf '%s\n' '{"title":"日本語のタイトル","body":"本文のテスト","state":"OPEN","author":{"login":"mika"},"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}' ;;
+    printf '%s\n' '{"title":"日本語のタイトルの続きです","body":"**本文のテスト**","state":"OPEN","author":{"login":"mika"},"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}' ;;
   *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const fakeGlow = `#!/bin/sh
+test "$(cat)" = '**本文のテスト**' || exit 1
+printf '\033[1m本文のテスト\033[0m\n'
+`
+	if err := os.WriteFile(filepath.Join(dir, "glow"), []byte(fakeGlow), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -97,16 +104,36 @@ esac
 		t.Fatalf("clicked tab index = %d, want Mine", a.active)
 	}
 	a.draw()
-	if char, _, _, _ := screen.GetContent(2, a.tabsAt+1); char != '日' {
-		t.Fatalf("title should appear on the second line, got %q", char)
+	width, _ := screen.Size()
+	when := a.tabs[_mineTab].rows[0].updated.Local().Format("Jan 2 15:04")
+	for offset, want := range when {
+		char, _, style, _ := screen.GetContent(width-len(when)+offset, a.tabsAt)
+		_, background, _ := style.Decompose()
+		if char != want || background != _selectedBackground {
+			t.Fatalf("expected timestamp %q on the selected PR's first line at offset %d, got %q with background %v", want, offset, char, background)
+		}
+	}
+	char, _, style, _ := screen.GetContent(2, a.tabsAt+1)
+	_, _, attrs := style.Decompose()
+	if char != '日' || attrs&tcell.AttrBold == 0 {
+		t.Fatalf("expected a bold title on the second line, got %q with attributes %v", char, attrs)
 	}
 	if char, _, _, _ := screen.GetContent(2, a.tabsAt+2); char != '@' {
 		t.Fatalf("author should appear first on the metadata line, got %q", char)
 	}
-	char, _, style, _ := screen.GetContent(2, a.tabsAt+3)
+	char, _, style, _ = screen.GetContent(2, a.tabsAt+3)
 	foreground, _, _ := style.Decompose()
 	if char != 'A' || foreground != tcell.ColorGreen {
 		t.Fatalf("expected a green approval label, got %q with foreground %v", char, foreground)
+	}
+	a.approvals[id] = approvalSummary{}
+	a.draw()
+	for offset, want := range "Approved: -" {
+		char, _, style, _ := screen.GetContent(2+offset, a.tabsAt+3)
+		foreground, _, _ := style.Decompose()
+		if char != want || foreground != tcell.ColorDefault {
+			t.Fatalf("expected %q in the default color at offset %d, got %q with foreground %v", want, offset, char, foreground)
+		}
 	}
 	a.handle(tcell.NewEventMouse(1, a.tabsAt, tcell.Button1, tcell.ModNone))
 	if a.view == nil || a.view.row.id.number != 42 {
@@ -114,8 +141,11 @@ esac
 	}
 	select {
 	case result := <-a.details:
-		if result.err != nil || result.data.checks() != "Passing" || result.data.Body != "本文のテスト" {
+		if result.err != nil || result.data.checks() != "Passing" || result.data.Body != "**本文のテスト**" {
 			t.Fatalf("unexpected details: %+v", result)
+		}
+		if result.body != "本文のテスト" {
+			t.Fatalf("expected rendered Markdown from Glow, got %q", result.body)
 		}
 		a.view.data = &result.data
 		a.view.body = result.body
@@ -124,6 +154,13 @@ esac
 		t.Fatal("detail timed out")
 	}
 	a.draw()
+	for offset, want := range []rune{'日', 'す'} {
+		char, _, style, _ := screen.GetContent(0, a.tabsAt+1+offset)
+		_, _, attrs := style.Decompose()
+		if char != want || attrs&tcell.AttrBold == 0 {
+			t.Fatalf("expected %q in bold on detail title line %d, got %q with attributes %v", want, offset+1, char, attrs)
+		}
+	}
 	cells, _, _ := screen.GetContents()
 	var painted strings.Builder
 	for _, cell := range cells {

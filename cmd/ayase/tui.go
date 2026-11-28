@@ -11,6 +11,7 @@ import (
 
 var (
 	_accent             = tcell.StyleDefault.Foreground(tcell.ColorAqua).Bold(true)
+	_titleStyle         = tcell.StyleDefault.Bold(true)
 	_muted              = tcell.StyleDefault.Dim(true)
 	_success            = tcell.StyleDefault.Foreground(tcell.ColorGreen)
 	_warning            = tcell.StyleDefault.Foreground(tcell.ColorYellow)
@@ -305,17 +306,22 @@ func (a *inbox) drawList(width, height int) {
 			break
 		}
 		style := _tabStyles[a.active].Bold(true)
+		timeStyle := _muted
 		marker := "  "
 		if current.top+i == current.selected {
 			marker, style = "> ", _selectedStyle
+			timeStyle = _muted.Background(_selectedBackground)
 			for x := 0; x < width; x++ {
 				a.screen.SetContent(x, y, ' ', nil, style)
 			}
 		}
 		ref := fmt.Sprintf("%s%s #%d", marker, row.id.repository, row.id.number)
-		a.put(0, y, style, truncate(ref, width))
+		when := row.updated.Local().Format("Jan 2 15:04")
+		timeX := width - len(when)
+		a.put(0, y, style, truncate(ref, timeX-1))
+		a.put(timeX, y, timeStyle, when)
 		if y+1 < height-2 {
-			a.put(2, y+1, tcell.StyleDefault, truncate(row.title, width-2))
+			a.put(2, y+1, _titleStyle, truncate(row.title, width-2))
 		}
 		if y+2 >= height-2 {
 			continue
@@ -325,13 +331,8 @@ func (a *inbox) drawList(width, height int) {
 			author = "@" + row.author
 		}
 		meta := author + "  |  " + a.rowState(row)
-		when := row.updated.Local().Format("Jan 2 15:04")
-		if uniseg.StringWidth(meta)+len(when)+4 <= width {
-			a.put(width-len(when), y+2, _muted, when)
-		}
 		a.put(2, y+2, tcell.StyleDefault, truncate(meta, width-2))
-		if y+3 < height-2 {
-			approval := a.approvals[row.id]
+		if approval, ok := a.approvals[row.id]; ok && y+3 < height-2 {
 			approvalStyle := tcell.StyleDefault
 			if !approval.unavailable && len(approval.names) > 0 {
 				approvalStyle = _success
@@ -358,7 +359,11 @@ func (a *inbox) drawDetail(width, height int) {
 	if view.data != nil {
 		title, author = view.data.Title, view.data.Author.Login
 	}
-	text := []string{fmt.Sprintf("%s #%d", row.id.repository, row.id.number), title}
+	lines := wrap(fmt.Sprintf("%s #%d", row.id.repository, row.id.number), width)
+	titleStart := len(lines)
+	lines = append(lines, wrap(title, width)...)
+	titleEnd := len(lines)
+	var text []string
 	if author != "" {
 		text = append(text, "@"+author)
 	}
@@ -393,7 +398,6 @@ func (a *inbox) drawDetail(width, height int) {
 		}
 	}
 	text = append(text, "", row.id.url())
-	var lines []string
 	for _, field := range text {
 		lines = append(lines, wrap(field, width)...)
 	}
@@ -401,7 +405,10 @@ func (a *inbox) drawDetail(width, height int) {
 	view.scroll = min(view.scroll, max(0, len(lines)-page))
 	for i, line := range lines[view.scroll:min(len(lines), view.scroll+page)] {
 		style := tcell.StyleDefault
+		lineIndex := view.scroll + i
 		switch {
+		case lineIndex >= titleStart && lineIndex < titleEnd:
+			style = _titleStyle
 		case strings.HasPrefix(line, "CI: Passing"):
 			style = _success
 		case strings.HasPrefix(line, "CI: Failing"), strings.HasPrefix(line, "Detail fetch failed"):

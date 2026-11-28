@@ -78,7 +78,7 @@ func (s approvalSummary) label() string {
 		if s.more {
 			return "Approvals: partial results"
 		}
-		return ""
+		return "Approved: -"
 	}
 	label := "Approved: " + strings.Join(s.names, ", ")
 	if s.more {
