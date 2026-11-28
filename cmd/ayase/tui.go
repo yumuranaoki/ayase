@@ -12,6 +12,7 @@ import (
 var (
 	_accent             = tcell.StyleDefault.Foreground(tcell.ColorAqua).Bold(true)
 	_muted              = tcell.StyleDefault.Dim(true)
+	_success            = tcell.StyleDefault.Foreground(tcell.ColorGreen)
 	_warning            = tcell.StyleDefault.Foreground(tcell.ColorYellow)
 	_failure            = tcell.StyleDefault.Foreground(tcell.ColorRed).Bold(true)
 	_selectedBackground = tcell.NewHexColor(0x30343b)
@@ -330,8 +331,12 @@ func (a *inbox) drawList(width, height int) {
 		}
 		a.put(2, y+2, tcell.StyleDefault, truncate(meta, width-2))
 		if y+3 < height-2 {
-			label := a.approvals[row.id].label()
-			a.put(2, y+3, tcell.StyleDefault, truncate(label, width-2))
+			approval := a.approvals[row.id]
+			approvalStyle := tcell.StyleDefault
+			if !approval.unavailable && len(approval.names) > 0 {
+				approvalStyle = _success
+			}
+			a.put(2, y+3, approvalStyle, truncate(approval.label(), width-2))
 		}
 	}
 }
@@ -398,7 +403,7 @@ func (a *inbox) drawDetail(width, height int) {
 		style := tcell.StyleDefault
 		switch {
 		case strings.HasPrefix(line, "CI: Passing"):
-			style = tcell.StyleDefault.Foreground(tcell.ColorGreen)
+			style = _success
 		case strings.HasPrefix(line, "CI: Failing"), strings.HasPrefix(line, "Detail fetch failed"):
 			style = _failure
 		case strings.HasPrefix(line, "CI: Pending"):

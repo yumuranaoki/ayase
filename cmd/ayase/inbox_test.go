@@ -85,9 +85,11 @@ esac
 	}
 
 	id := a.tabs[_reviewTab].rows[0].id
-	if label := fetchApprovals(ctx, []pullID{id})[id].label(); label != "Approved: @taro" {
+	approval := fetchApprovals(ctx, []pullID{id})[id]
+	if label := approval.label(); label != "Approved: @taro" {
 		t.Fatalf("unexpected approvers: %s", label)
 	}
+	a.approvals[id] = approval
 	a.draw()
 	a.handle(tcell.NewEventMouse(1, 2, tcell.Button1, tcell.ModNone))
 	a.handle(tcell.NewEventMouse(1, 2, tcell.ButtonNone, tcell.ModNone))
@@ -100,6 +102,11 @@ esac
 	}
 	if char, _, _, _ := screen.GetContent(2, a.tabsAt+2); char != '@' {
 		t.Fatalf("author should appear first on the metadata line, got %q", char)
+	}
+	char, _, style, _ := screen.GetContent(2, a.tabsAt+3)
+	foreground, _, _ := style.Decompose()
+	if char != 'A' || foreground != tcell.ColorGreen {
+		t.Fatalf("expected a green approval label, got %q with foreground %v", char, foreground)
 	}
 	a.handle(tcell.NewEventMouse(1, a.tabsAt, tcell.Button1, tcell.ModNone))
 	if a.view == nil || a.view.row.id.number != 42 {
