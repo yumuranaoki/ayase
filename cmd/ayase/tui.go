@@ -54,7 +54,7 @@ func (a *inbox) handle(event tcell.Event) bool {
 		_, h := a.screen.Size()
 		page := max(1, h-4)
 		if a.view == nil {
-			page = max(1, page/_listRowHeight)
+			page = a.visibleListRows(h)
 		}
 		switch event.Key() {
 		case tcell.KeyCtrlC:
@@ -151,9 +151,13 @@ func (a *inbox) click(x, y int) {
 	}
 	_, height := a.screen.Size()
 	if a.view == nil && y >= a.tabsAt && y < height-2 {
+		offset := y - a.tabsAt
+		if offset%_listRowHeight >= _listContentHeight {
+			return
+		}
 		current := &a.tabs[a.active]
-		index := current.top + (y-a.tabsAt)/_listRowHeight
-		visible := max(1, (height-2-a.tabsAt)/_listRowHeight)
+		index := current.top + offset/_listRowHeight
+		visible := a.visibleListRows(height)
 		if index < min(current.top+visible, len(current.rows)) {
 			current.selected = index
 			a.openSelected()
@@ -293,7 +297,15 @@ func (a *inbox) draw() {
 	a.screen.Show()
 }
 
-const _listRowHeight = 4
+const (
+	_listContentHeight = 4
+	_listRowGap        = 1
+	_listRowHeight     = _listContentHeight + _listRowGap
+)
+
+func (a *inbox) visibleListRows(height int) int {
+	return max(1, (height-2-a.tabsAt+_listRowGap)/_listRowHeight)
+}
 
 func (a *inbox) drawList(width, height int) {
 	current := &a.tabs[a.active]
@@ -306,13 +318,12 @@ func (a *inbox) drawList(width, height int) {
 		}
 		return
 	}
-	rowHeight := _listRowHeight
-	visible := max(1, (height-2-a.tabsAt)/rowHeight)
+	visible := a.visibleListRows(height)
 	current.top = min(current.top, current.selected)
 	current.top = max(0, max(current.top, current.selected-visible+1))
 	end := min(current.top+visible, len(current.rows))
 	for i, row := range current.rows[current.top:end] {
-		y := a.tabsAt + i*rowHeight
+		y := a.tabsAt + i*_listRowHeight
 		if y >= height-2 {
 			break
 		}
